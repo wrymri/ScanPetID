@@ -94,3 +94,16 @@ def test_admin_stats_calculation() -> None:
     assert stats["gross_revenue"] == pytest.approx(20.97)
     assert stats["clinic_payouts"] == pytest.approx(7.50)
     assert stats["net_profit"] == pytest.approx(13.47)
+
+
+def test_get_tag_not_found_returns_404() -> None:
+    response = client.get("/api/tags/SP-999")
+    assert response.status_code == 404
+
+
+def test_get_tag_case_insensitive() -> None:
+    response = client.get("/api/tags/sp-001")
+    assert response.status_code == 200
+    assert response.json()["id"] == "SP-001"
+
+
