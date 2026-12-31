@@ -107,3 +107,24 @@ def test_get_tag_case_insensitive() -> None:
     assert response.json()["id"] == "SP-001"
 
 
+def test_update_tag_lost_mode_toggles_status() -> None:
+    response = client.patch("/api/tags/SP-001", json={"lost_mode": True})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["lost_mode"] is True
+    assert data["status"] == "Lost"
+
+
+def test_qr_endpoint_not_found_returns_404() -> None:
+    response = client.get("/api/tags/SP-999/qr")
+    assert response.status_code == 404
+
+
+def test_reset_restores_initial_seed() -> None:
+    client.patch("/api/tags/SP-001", json={"pet_name": "Renamed"})
+    reset_res = client.post("/api/reset")
+    assert reset_res.status_code == 200
+    assert reset_res.json()[0]["pet_name"] == "Milo"
+
+
+
