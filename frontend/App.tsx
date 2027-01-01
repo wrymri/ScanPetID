@@ -64,6 +64,7 @@ const STORAGE_KEY = 'scanpetid_brussels_ts_v1';
 const UNIT_PRICE_EUR = 6.99;
 const CLINIC_COMMISSION_EUR = 2.5;
 const BRUSSELS_GRAND_PLACE = { lat: 50.8467, lng: 4.3525 };
+const BE_PHONE_REGEX = /^\+32[\s\d]{8,14}$/;
 
 const CLINICS: ClinicInfo[] = [
   { id: 'ixelles', name: 'Clinique Vétérinaire Ixelles', commune: 'Ixelles' },
@@ -407,9 +408,7 @@ function loadTags(): PetProfile[] {
       const parsed = JSON.parse(raw) as PetProfile[];
       if (Array.isArray(parsed) && parsed.length === 20) return parsed;
     }
-  } catch {
-    // Fallback to seed data if storage is corrupted or blocked
-  }
+  } catch {}
   return createSeedTags();
 }
 
@@ -419,7 +418,6 @@ function getQrUrl(tagId: string): string {
   )}`;
 }
 
-// Resize uploaded images via Canvas to keep localStorage payloads well under quota.
 function compressImageFile(file: File, maxSize = 400, quality = 0.8): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -450,8 +448,9 @@ function compressImageFile(file: File, maxSize = 400, quality = 0.8): Promise<st
   });
 }
 
-// Request browser Geolocation with deterministic fallback to Brussels Grand Place.
-function requestCoordinates(timeoutMs = 4500): Promise<{ lat: number; lng: number; fallback: boolean }> {
+function requestCoordinates(
+  timeoutMs = 4500
+): Promise<{ lat: number; lng: number; fallback: boolean }> {
   return new Promise((resolve) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       resolve({ ...BRUSSELS_GRAND_PLACE, fallback: true });
@@ -470,7 +469,13 @@ function requestCoordinates(timeoutMs = 4500): Promise<{ lat: number; lng: numbe
   });
 }
 
-function PetAvatar({ pet, className = 'w-full h-full object-cover' }: { pet: PetProfile; className?: string }) {
+function PetAvatar({
+  pet,
+  className = 'w-full h-full object-cover',
+}: {
+  pet: PetProfile;
+  className?: string;
+}) {
   if (pet.photoDataUrl) {
     return <img src={pet.photoDataUrl} alt={pet.petName || pet.id} className={className} />;
   }
@@ -588,6 +593,7 @@ function ClinicPosView({
   const [petName, setPetName] = useState('');
   const [petType, setPetType] = useState<PetType>('Dog');
   const [phone, setPhone] = useState('+32 ');
+  const [phoneError, setPhoneError] = useState('');
 
   const handleDigit = (digit: string) => {
     if (pin.length >= 4) return;
@@ -673,11 +679,17 @@ function ClinicPosView({
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
+            const normalizedPhone = phone.trim();
+            if (!BE_PHONE_REGEX.test(normalizedPhone)) {
+              setPhoneError('Format: +32 470 12 34 56');
+              return;
+            }
+            setPhoneError('');
             onRegister({
               tagId,
               petName: petName.trim() || 'Milo',
               petType,
-              phone: phone.trim() || '+32 470 00 00 00',
+              phone: normalizedPhone,
             });
             setPetName('');
             setPhone('+32 ');
@@ -730,11 +742,19 @@ function ClinicPosView({
               <input
                 type="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  if (phoneError) setPhoneError('');
+                }}
                 placeholder="+32 470 12 34 56"
                 className="text-sm font-semibold text-right text-slate-900 outline-none w-full placeholder:text-slate-300"
               />
             </div>
+            {phoneError && (
+              <div className="px-4 py-2 text-xs font-medium text-[#FF3B30] bg-rose-50 text-right">
+                {phoneError}
+              </div>
+            )}
           </div>
 
           <button
@@ -804,23 +824,26 @@ function QrScannerView({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  const currentTag = tags.find((t) => t.id === scanTagId) ?? tags[0];
+  const currentTag = tags.find((tag) => tag.id === scanTagId) ?? tags[0];
 
   useEffect(() => {
     if (!cameraOpen) {
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
       if (videoRef.current) videoRef.current.srcObject = null;
+      setCameraError('');
       return;
     }
 
     let cancelled = false;
     let rafId: number | null = null;
 
-    async function startCamera() {
+    async function start() {
       setCameraError('');
       if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError('Camera API unavailable. Use Quick-Scan below.');
+        setCameraError('Camera API unavailable. Use the quick-scan selector below.');
         return;
       }
       try {
@@ -837,7 +860,6 @@ function QrScannerView({
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
         }
-        
         if ('BarcodeDetector' in window) {
           const BarcodeDetectorCtor = (
             window as unknown as {
@@ -847,35 +869,37 @@ function QrScannerView({
             }
           ).BarcodeDetector;
           const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
-          const scanFrame = async () => {
+          const loop = async () => {
             if (cancelled || !videoRef.current) return;
             try {
               const codes = await detector.detect(videoRef.current);
-              const match = (codes[0]?.rawValue ?? '').match(/SP-\d{3}/i);
+              const match = codes[0]?.rawValue?.match(/SP-\d{3}/i);
               if (match) {
                 onSelectTag(match[0].toUpperCase());
                 setCameraOpen(false);
                 return;
               }
-            } catch {
-              // Ignore transient frame decoding errors
-            }
-            rafId = requestAnimationFrame(scanFrame);
+            } catch {}
+            rafId = requestAnimationFrame(loop);
           };
-          rafId = requestAnimationFrame(scanFrame);
+          rafId = requestAnimationFrame(loop);
         }
       } catch {
-        if (!cancelled) setCameraError('Camera permission denied. Use Quick-Scan below.');
+        if (!cancelled) {
+          setCameraError('Camera permission denied. Use the quick-scan selector below.');
+        }
       }
     }
 
-    startCamera();
+    start();
 
     return () => {
       cancelled = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
     };
   }, [cameraOpen, onSelectTag]);
 
@@ -888,7 +912,7 @@ function QrScannerView({
             {labels.title}
           </div>
           <button
-            onClick={() => setCameraOpen((v) => !v)}
+            onClick={() => setCameraOpen((prev) => !prev)}
             className="text-[11px] font-semibold bg-white/15 hover:bg-white/25 px-3 py-1 rounded-full transition"
           >
             {cameraOpen ? labels.closeCamera : labels.openCamera}
@@ -970,6 +994,7 @@ function QrScannerView({
                 </p>
               </div>
             </div>
+
             {currentTag.notes && (
               <div className="p-3.5 rounded-2xl bg-slate-50 text-xs text-slate-700 leading-relaxed">
                 {currentTag.notes}
@@ -1226,14 +1251,14 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(tags));
-    } catch {
-      // Ignore quota errors
-    }
+    } catch {}
   }, [tags]);
 
   useEffect(() => {
     const id = setInterval(() => {
-      setNowText(new Date().toLocaleTimeString('fr-BE', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setNowText(
+        new Date().toLocaleTimeString('fr-BE', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      );
     }, 1000);
     return () => clearInterval(id);
   }, []);
@@ -1259,9 +1284,7 @@ export default function App() {
     try {
       const compressed = await compressImageFile(file);
       updateOwnerField('photoDataUrl', compressed);
-    } catch {
-      // Ignore invalid image files
-    }
+    } catch {}
     e.target.value = '';
   };
 
@@ -1737,7 +1760,11 @@ export default function App() {
                 </button>
               </div>
               <div className="bg-slate-50 p-4 rounded-2xl inline-block">
-                <img src={getQrUrl(currentOwnerTag.id)} alt={`QR ${currentOwnerTag.id}`} className="w-48 h-48 rounded-lg" />
+                <img
+                  src={getQrUrl(currentOwnerTag.id)}
+                  alt={`QR ${currentOwnerTag.id}`}
+                  className="w-48 h-48 rounded-lg"
+                />
               </div>
               <p className="text-xs font-mono text-slate-500">scanpetid.be/t/{currentOwnerTag.id}</p>
               <button
@@ -1751,7 +1778,6 @@ export default function App() {
         )}
       </div>
 
-      {/* Discreet floating Dev Sandbox role switcher */}
       <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2">
         {sandboxOpen && (
           <div className="w-56 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl p-3 shadow-2xl border border-white/10 space-y-2">
