@@ -1,0 +1,26 @@
+{
+"name": "ScanPetID — Brussels QR Pet Tag",
+"short_name": "ScanPetID",
+"description": "Digital pet passport and instant QR GPS recovery for Brussels pet owners.",
+"start_url": "/",
+"display": "standalone",
+"orientation": "portrait",
+"background_color": "#F2F2F7",
+"theme_color": "#0F172A",
+"lang": "fr-BE",
+"categories": ["lifestyle", "utilities"],
+"icons": [
+{
+"src": "/icon-192.png",
+"sizes": "192x192",
+"type": "image/png",
+"purpose": "any maskable"
+},
+{
+"src": "/icon-512.png",
+"sizes": "512x512",
+"type": "image/png",
+"purpose": "any maskable"
+}
+]
+}
