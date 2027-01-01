@@ -1,21 +1,29 @@
 from __future__ import annotations
 
+import os
 import sys
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
+os.environ["ADMIN_KEY"] = "test-key"
+os.environ["ALLOW_RESET"] = "1"
+
 from main import app  
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Admin-Key": "test-key"})
+anonymous = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
 def reset_db_before_each_test() -> None:
-    """Keep tests isolated by resetting the SQLite seed data before each test."""
+    """Keep tests isolated by resetting the seed data before each test."""
     response = client.post("/api/reset")
     assert response.status_code == 200
 
@@ -127,4 +135,46 @@ def test_reset_restores_initial_seed() -> None:
     assert reset_res.json()[0]["pet_name"] == "Milo"
 
 
+def test_private_endpoints_require_key() -> None:
+    assert anonymous.get("/api/tags").status_code == 401
+    assert anonymous.patch("/api/tags/SP-001", json={"pet_name": "x"}).status_code == 401
+    assert "scan_alerts" not in anonymous.get("/api/tags/SP-001").json()
 
+
+def test_consent_hides_then_reveals_contact() -> None:
+    client.post("/api/clinic/register", json={"tag_id": "SP-004", "pet_name": "Charlie",
+                "phone": "+32 470 55 44 33", "clinic_id": "ixelles"})
+    assert "phone" not in anonymous.get("/api/tags/SP-004").json()
+    assert client.post("/api/tags/SP-004/consent").status_code == 200
+    assert anonymous.get("/api/tags/SP-004").json()["phone"] == "+32 470 55 44 33"
+
+
+def test_registered_tag_cannot_be_overwritten() -> None:
+    response = client.post("/api/clinic/register", json={"tag_id": "SP-001", "pet_name": "X",
+                           "phone": "+32 470 55 44 33", "clinic_id": "ixelles"})
+    assert response.status_code == 409
+
+
+def test_photo_upload_and_lost_feed() -> None:
+    image = BytesIO()
+    Image.new("RGB", (1600, 900), "red").save(image, "PNG")
+    response = client.put("/api/tags/SP-002/photo", files={"file": ("a.png", image.getvalue(), "image/png")})
+    assert response.status_code == 200
+    feed = anonymous.get("/api/lost").json()
+    assert len(feed) == 2
+    assert all("phone" not in pet and not pet["id"].startswith("SP-") for pet in feed)
+    url = next(pet["photo_url"] for pet in feed if pet["pet_name"] == "Luna")
+    photo = anonymous.get(url)
+    assert Image.open(BytesIO(photo.content)).size == (800, 450)
+
+
+def test_scan_alerts_are_rate_limited() -> None:
+    body = {"lat": 50.8, "lng": 4.3, "timestamp": "14:20"}
+    codes = [anonymous.post("/api/tags/SP-001/scan-alert", json=body).status_code for _ in range(6)]
+    assert codes == [201] * 5 + [429]
+
+
+def test_blank_tags_get_random_ids() -> None:
+    ids = client.post("/api/admin/tags", json={"count": 3}).json()["ids"]
+    assert len(set(ids)) == 3
+    assert anonymous.get(f"/api/tags/{ids[0]}").json()["status"] == "Available"
